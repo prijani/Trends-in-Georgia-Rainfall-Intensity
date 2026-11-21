@@ -1,0 +1,179 @@
+---
+title: 'Trends in Ranfall Density: Stat Capstone Project'
+author: "Priya Jani"
+date: "2026-11-20"
+output: github_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE, dpi = 300)
+```
+
+### Imports
+
+```{r}
+library(tidyverse)
+```
+
+
+# Data Ingestion
+
+```{r}
+# Final Hourly Precipitation
+
+prec = readRDS("data/Final_Hourly_Precip.rds") %>% 
+  select(-name) %>%
+  mutate(precip = replace_na(precip, 0))
+head(prec)
+```
+
+```{r}
+# Gages Regions
+
+gages = readRDS("data/Gages_Regions.rds") %>%
+  rename(
+    ecoregion_l3 = 'EPA Ecoregion Level 3',
+    ecoregion = 'General Ecoregions',
+    num_districts = 'GDOT Districts'
+  )
+head(gages)
+```
+
+## Composite Key
+
+```{r}
+# Column Categories
+
+prec %>%
+  select(where(is.character)) %>%
+  map(unique)
+```
+
+```{r}
+cat("Dataset:", unique(gages$dataset), "\n")
+cat("Number of Stations:", length(unique(gages$station)), "\n")
+cat("Station:\n", unique(gages$station), "\n")
+```
+
+
+# Data Cleaning
+
+### Missingness
+
+```{r}
+# Factorize
+prec$dataset = factor(prec$dataset)
+gages$dataset = factor(gages$dataset)
+gages$ecoregion = factor(gages$ecoregion)
+
+# Missing by Column
+library(naniar)
+cat("Percent N/A (Zero) in Precipitation: ", mean(prec$precip == 0))
+miss_var_summary(prec %>% select(dataset, station, date))
+```
+
+```{r}
+miss_var_summary(gages %>% select(dataset, station, station_name, latitude, longitude, ecoregion_l3, ecoregion, num_districts))
+```
+
+
+# Data Visualization
+
+```{r station-map, fig.width=8, fig.height=6, dpi=300}
+# Spatial Plot
+
+library(ggplot2)
+library(dplyr)
+
+# State boundary coordinates for Georgia
+ga_map = map_data("county") %>%
+  filter(region == "georgia")
+
+# Plot stations over state outline
+ggplot() +
+  geom_polygon(
+    data = ga_map,
+    aes(x = long, y = lat, group = group),
+    fill = "gray95",
+    color = "black",
+    linewidth = 0.5
+  ) +
+  geom_point(
+    data = gages,
+    aes(x = longitude, y = latitude, color = dataset, shape = ecoregion),
+    size = 3,
+    alpha = 0.85
+  ) +
+  coord_quickmap() +
+  theme_minimal() +
+  labs(
+    title = "Precipitation Gage Stations Across Georgia",
+    x = "Longitude",
+    y = "Latitude",
+    color = "Network",
+    shape = "Ecoregion"
+  )
+```
+
+## Station Availability Tile Heatmap (1990-2025)
+
+```{r qc-coverage, fig.width=10, fig.height=7, dpi=300}
+library(lubridate)
+
+# Hours per station per year
+qc_summary = prec %>%
+  mutate(year = year(date)) %>%
+  group_by(dataset, station, year) %>%
+  summarise(
+    total_hours = n(),
+    pct_complete = (total_hours / 8760) * 100, # Approx. hours per year
+    .groups = "drop"
+  )
+
+# Station Availability Tile Heatmap (1990-2025)
+ggplot(qc_summary, aes(x = year, 
+                       y = reorder(station, desc(dataset)), 
+                       fill = pct_complete)) +
+  geom_tile(color = "white", linewidth = 0.15) +
+  facet_grid(dataset ~ ., scales = "free_y", space = "free_y") +
+  scale_fill_viridis_c(option = "mako", direction = -1, 
+                       limits = c(0, 100), name = "% Year Present") +
+  scale_x_continuous(breaks = seq(1990, 2025, by = 5), 
+                     expand = c(0.01, 0.01)) +
+  theme_minimal(base_size = 11) +
+  theme(
+    axis.text.y = element_text(size = 6.5),
+    strip.text = element_text(face = "bold", size = 10),
+    panel.grid = element_blank(),
+    plot.title = element_text(face = "bold", size = 13)) +
+  labs(
+    title = "Station Record Coverage & QC Filtering (1990-2025)",
+    subtitle = "Not including blocks below 70% seasonal/annual completeness",
+    x = "Year",
+    y = "Station ID")
+```
+
+## Active Stations Over Time by Network
+
+```{r, fig.width=10, fig.height=7, dpi=300}
+
+# Active Stations Over Time by Network
+active_stations = qc_summary %>%
+  group_by(dataset, year) %>%
+  summarise(n_stations = n_distinct(station), .groups = "drop")
+
+ggplot(active_stations, aes(x = year, y = n_stations, color = dataset)) +
+  geom_line(linewidth = 1.2) +
+  geom_point(size = 2) +
+  scale_x_continuous(breaks = seq(1990, 2025, by = 5)) +
+  theme_minimal(base_size = 12) +
+  theme(plot.title = element_text(face = "bold", size = 13)) +
+  labs(
+    title = "Active Precipitation Stations per Year by Network",
+    x = "Year",
+    y = "Number of Active Stations",
+    color = "Network"
+  )
+```
+
+
